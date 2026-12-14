@@ -1,11 +1,19 @@
 import { dayNumber, schedule, applyRating } from './fsrs.js';
-import { parseCards, cardKey, plain } from './parse.js';
+import { parseCards, cardKey, plain, isGerman } from './parse.js';
 import { openDb, allCards, getKv, save } from './db.js';
 import { PROMPT, SAMPLE } from './content.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view'), editor = $('#editor');
-const LANGS = { pi: 'Tiếng Pali', de: 'Tiếng Đức' };
+// Giọng đọc có sẵn trên máy. Cột cuối dùng để đoán theo tên bộ (đã bỏ dấu).
+const VOICES = [
+  ['de-DE', 'Tiếng Đức', /tieng duc|german|deutsch/], ['en-US', 'Tiếng Anh', /tieng anh|english|ielts|toeic/],
+  ['zh-CN', 'Tiếng Trung', /tieng (trung|hoa)|hsk/], ['ja-JP', 'Tiếng Nhật', /tieng nhat|jlpt/],
+  ['ko-KR', 'Tiếng Hàn', /tieng han|topik/], ['fr-FR', 'Tiếng Pháp', /tieng phap/],
+  ['es-ES', 'Tiếng Tây Ban Nha', /tieng tay ban nha/], ['it-IT', 'Tiếng Ý', /tieng y$/],
+  ['ru-RU', 'Tiếng Nga', /tieng nga$/], ['th-TH', 'Tiếng Thái', /tieng thai/], ['vi-VN', 'Tiếng Việt', /tieng viet/],
+];
+const guessVoice = name => VOICES.find(v => v[2].test(plain(name)))?.[0] || '';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const svg = d => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 const ICON = {
@@ -16,9 +24,10 @@ const ICON = {
   say: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9a4 4 0 0 1 0 6"/>'),
 };
 
-let cards = new Map();
+let cards = new Map();   // card.lang là mã của bộ thẻ chứa nó
+let subjects = [];       // các bộ thẻ: { id, name, voice }
 let settings = { perDay: 10, dir: 'front', speak: true, big: false };
-let log = {}; // { [ngày]: { pi: số thẻ mới đã học, de: ... } }
+let log = {}; // { [ngày]: { [mã bộ]: số thẻ mới đã học } }
 let lastBackup = 0, draft = null, study = null;
 const deck = { lang: 'all', q: '', open: new Set() };
 
@@ -42,16 +51,27 @@ async function commit(change) {
   (change.put || []).forEach(c => cards.set(c.id, c));
   (change.del || []).forEach(id => cards.delete(id));
 }
+const subjectOf = id => subjects.find(s => s.id === id) || { id, name: 'Chưa phân loại', voice: '' };
+const used = () => { const ids = new Set([...cards.values()].map(c => c.lang)); return subjects.filter(s => ids.has(s.id)); };
+// Tìm bộ theo tên (không phân biệt hoa thường, dấu); chưa có thì thêm vào danh sách.
+function findOrAdd(list, name, voice = guessVoice(name)) {
+  name = name.trim() || 'Chưa phân loại';
+  let s = list.find(x => x.name.toLowerCase() === name.toLowerCase()) || list.find(x => plain(x.name) === plain(name));
+  if (!s) list.push(s = { id: 's-' + crypto.randomUUID(), name, voice });
+  return s.id;
+}
+const subjectInput = (value, attrs) => `<input type="text" list="subjects" value="${esc(value)}" autocomplete="off" ${attrs}>`;
+const subjectList = () => `<datalist id="subjects">${used().map(s => `<option value="${esc(s.name)}">`).join('')}</datalist>`;
 const saveSettings = () => commit({ kv: { settings } });
 const applySettings = () => document.documentElement.classList.toggle('big', settings.big);
 
-function speak(text) {
+function speak(text, voice) {
   if (!('speechSynthesis' in window)) return toast('Máy này không có giọng đọc.');
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
-  u.lang = 'de-DE';
+  u.lang = voice;
   u.rate = 0.9;
-  const voices = speechSynthesis.getVoices().filter(x => /^de/i.test(x.lang));
+  const voices = speechSynthesis.getVoices().filter(x => x.lang.slice(0, 2).toLowerCase() === voice.slice(0, 2));
   const pick = voices.find(x => x.localService) || voices[0]; // ưu tiên giọng chạy offline
   if (pick) u.voice = pick;
   speechSynthesis.speak(u);
@@ -76,16 +96,16 @@ const whenText = day => {
 };
 
 function home() {
-  const panels = Object.keys(LANGS).map(l => {
-    const q = queueFor(l);
-    if (!q.total) return '';
-    const n = q.review.length + q.fresh.length;
+  const list = used().map(s => ({ s, q: queueFor(s.id) }))
+    .map(x => ({ ...x, n: x.q.review.length + x.q.fresh.length }))
+    .sort((a, b) => !a.n - !b.n); // bộ còn thẻ cần học lên trước
+  const panels = list.map(({ s, q, n }) => {
     const info = n ? `${q.review.length} ôn lại, ${q.fresh.length} mới`
       : `Đã xong hôm nay${isFinite(q.next) ? `. Học tiếp ${whenText(q.next)}.` : ''}`;
-    return `<section class="panel lang" data-l="${l}">
-      <div class="row"><div><h2>${LANGS[l]}</h2><span class="muted">${info}</span></div>
+    return `<section class="panel lang" style="--c:var(--s${subjects.indexOf(s) % 6})">
+      <div class="row"><div><h2>${esc(s.name)}</h2><span class="muted">${info}</span></div>
         ${n ? `<div class="count">${n}<small>thẻ</small></div>` : ''}</div>
-      ${n ? `<a class="btn main" href="#/study/${l}">Học ngay</a>` : ''}</section>`;
+      ${n ? `<a class="btn main" href="#/study/${s.id}">Học ngay</a>` : ''}</section>`;
   }).join('');
   let since = lastBackup;
   if (!since) since = [...cards.values()].reduce((m, c) => Math.min(m, c.created), Date.now());
@@ -110,10 +130,10 @@ function startStudy(lang) {
   study = { lang, queue: [...q.review, ...q.fresh].map(c => c.id), done: 0, shown: false, undo: [] };
   drawStudy();
 }
-const article = c => (c.lang === 'de' && /^(der|die|das) /.exec(c.front)?.[1]) || '';
+const article = c => (isGerman(subjectOf(c.lang).name) && /^(der|die|das) /.exec(c.front)?.[1]) || '';
 const wordHtml = c => {
-  const size = c.front.length > 26 ? 'l' : c.front.length > 13 ? 'm' : '';
-  return `<div class="word ${size} ${article(c)}" lang="${c.lang}">${esc(c.front)}</div>`;
+  const n = c.front.length, size = n > 60 ? 's' : n > 26 ? 'l' : n > 13 ? 'm' : '';
+  return `<div class="word ${size} ${article(c)}" lang="${subjectOf(c.lang).voice}">${esc(c.front)}</div>`;
 };
 const daysText = n => n < 1 ? 'học lại' : n < 31 ? `${n} ngày` : n < 360 ? `${Math.round(n / 30)} tháng` : '1 năm';
 
@@ -128,16 +148,17 @@ function drawStudy() {
   if (!c) {
     const q = queueFor(s.lang);
     view.innerHTML = `${top}<div class="done"><h1>Xong rồi!</h1>
-      <p class="muted">${s.done ? `Bạn vừa học ${s.done} thẻ ${LANGS[s.lang].replace('T', 't')}.` : 'Không còn thẻ nào cần học hôm nay.'}${isFinite(q.next) ? `<br>Lần học tiếp theo: ${whenText(q.next)}.` : ''}</p>
+      <p class="muted">${s.done ? `Bạn vừa học ${s.done} thẻ trong bộ ${esc(subjectOf(s.lang).name)}.` : 'Không còn thẻ nào cần học hôm nay.'}${isFinite(q.next) ? `<br>Lần học tiếp theo: ${whenText(q.next)}.` : ''}</p>
       <a class="btn main" href="#/">Về trang chính</a></div>`;
     $('#undo').onclick = undo;
     return;
   }
-  const back = settings.dir === 'back'; // hỏi bằng nghĩa Việt
-  const say = c.lang === 'de' ? `<button class="icon say" data-say aria-label="Nghe phát âm">${ICON.say}</button>` : '';
+  const back = settings.dir === 'back'; // hỏi bằng mặt sau
+  const voice = subjectOf(c.lang).voice;
+  const say = voice ? `<button class="icon say" data-say aria-label="Nghe phát âm">${ICON.say}</button>` : '';
   const word = wordHtml(c) + (c.ipa ? `<div class="ipa">${esc(c.ipa)}</div>` : '') + say;
-  const mean = `<div class="mean">${esc(c.meaning)}</div>${c.pos ? `<div class="muted">${esc(c.pos)}</div>` : ''}`;
-  const extra = (c.ex ? `<div class="ex"><b lang="${c.lang}">${esc(c.ex)}</b>${c.exVi ? `<span>${esc(c.exVi)}</span>` : ''}</div>` : '')
+  const mean = `<div class="mean ${/\n/.test(c.meaning) || c.meaning.length > 90 ? 'long' : ''}">${esc(c.meaning)}</div>${c.pos ? `<div class="muted">${esc(c.pos)}</div>` : ''}`;
+  const extra = (c.ex ? `<div class="ex"><b lang="${voice}">${esc(c.ex)}</b>${c.exVi ? `<span>${esc(c.exVi)}</span>` : ''}</div>` : '')
     + (c.note ? `<div class="extra">${esc(c.note)}</div>` : '');
   const plan = schedule(c, dayNumber());
   const rates = ['Quên', 'Khó', 'Nhớ', 'Dễ'].map((t, i) =>
@@ -148,7 +169,7 @@ function drawStudy() {
     <div class="foot">${s.shown ? `<div class="rates">${rates}</div>` : '<button class="btn main" id="show">Xem đáp án</button>'}</div>`;
   $('#undo').onclick = undo;
   $('#card').onclick = e => {
-    if (e.target.closest('[data-say]')) speak(c.front);
+    if (e.target.closest('[data-say]')) speak(c.front, voice);
     else if (!s.shown) reveal();
   };
   $('#show')?.addEventListener('click', reveal);
@@ -159,7 +180,8 @@ function reveal() {
   study.shown = true;
   drawStudy();
   const c = cards.get(study.queue[0]);
-  if (settings.speak && c.lang === 'de') speak(c.front);
+  const { voice } = subjectOf(c.lang);
+  if (settings.speak && voice) speak(c.front, voice);
 }
 
 async function rate(g) {
@@ -202,15 +224,24 @@ document.addEventListener('keydown', e => {
 });
 
 /* ---------- Thêm thẻ ---------- */
-const existingKeys = () => new Set([...cards.values()].map(c => cardKey(c.lang, c.front)));
+const existingKeys = () => new Set([...cards.values()].map(c => cardKey(subjectOf(c.lang).name, c.front)));
+function markDups(list) {
+  const seen = existingKeys();
+  for (const c of list) {
+    const k = cardKey(c.subject, c.front), dup = seen.has(k);
+    if (c.dup !== dup) { c.dup = dup; c.on = !dup; }
+    seen.add(k);
+  }
+}
 
 async function addCards(list) {
-  const now = Date.now();
+  const now = Date.now(), subs = [...subjects];
   const put = list.map((c, i) => {
-    const { on, dup, unsure, ...rest } = c;
-    return { ...rest, id: crypto.randomUUID(), created: now + i, mod: now, reps: 0, lapses: 0 };
+    const { on, dup, unsure, subject, ...rest } = c;
+    return { ...rest, lang: findOrAdd(subs, subject), id: crypto.randomUUID(), created: now + i, mod: now, reps: 0, lapses: 0 };
   });
-  await commit({ put });
+  await commit({ put, kv: { subjects: subs } });
+  subjects = subs;
   navigator.storage?.persist?.(); // xin trình duyệt không tự xóa dữ liệu
 }
 
@@ -220,13 +251,7 @@ function readPasted(text) {
     return toast(text.trim() ? 'Không thấy thẻ nào. Hãy chép nguyên khối kết quả của Claude.'
       : 'Chưa có gì để dán. Hãy chép kết quả của Claude trước.');
   }
-  const seen = existingKeys();
-  for (const c of found) {
-    const k = cardKey(c.lang, c.front);
-    c.dup = seen.has(k);
-    c.on = !c.dup;
-    seen.add(k);
-  }
+  markDups(found);
   draft = { cards: found, bad };
   add();
   scrollTo(0, 0);
@@ -236,12 +261,13 @@ function add() {
   if (draft) return preview();
   view.innerHTML = `<div class="top"><h1>Thêm thẻ</h1></div>
     <section class="panel"><h2>1. Gửi ảnh cho Claude</h2>
-      <p class="muted">Gửi ảnh trong Project đã cài lời nhắc, rồi sao chép khối kết quả.</p>
+      <p class="muted">Gửi ảnh trong Project đã cài lời nhắc, rồi sao chép khối kết quả. Muốn xếp vào bộ nào thì ghi tên bộ kèm ảnh.</p>
       <a class="btn" href="https://claude.ai/projects" target="_blank" rel="noopener">Mở Claude</a></section>
     <section class="panel"><h2>2. Dán kết quả</h2>
       <p class="muted">Bạn sẽ được xem lại trước khi lưu.</p>
       <button class="btn main" id="paste">Dán kết quả</button>
       <textarea id="text" rows="3" style="margin-top:.65rem" aria-label="Kết quả của Claude" placeholder="Hoặc nhấn giữ vào đây để dán"></textarea></section>
+    <button class="btn" id="manual" style="margin-bottom:.9rem">Tự viết một thẻ</button>
     <details class="panel" ${cards.size ? '' : 'open'}><summary>Cài lời nhắc cho Claude (làm một lần)</summary>
       <ol><li>Bấm nút sao chép bên dưới.</li><li>Trong Claude, tạo một Project tên "Flashcard".</li>
       <li>Dán vào phần hướng dẫn (Instructions) của Project và lưu.</li></ol>
@@ -259,6 +285,16 @@ function add() {
     readPasted(text);
   };
   $('#text').addEventListener('paste', () => setTimeout(() => $('#text') && readPasted($('#text').value)));
+  $('#manual').onclick = () => {
+    const last = [...cards.values()].reduce((m, c) => !m || c.created > m.created ? c : m, null);
+    const blank = { front: '', ipa: '', pos: '', meaning: '', ex: '', exVi: '', note: '',
+      subject: last ? subjectOf(last.lang).name : '', topic: last?.topic || '' };
+    openEditor(blank, async v => {
+      if (existingKeys().has(cardKey(v.subject, v.front))) return toast('Thẻ này đã có trong bộ.');
+      await addCards([v]);
+      toast('Đã thêm thẻ');
+    }, null, 'Thẻ mới');
+  };
   $('#copy').onclick = async () => {
     try { await navigator.clipboard.writeText(PROMPT); toast('Đã sao chép lời nhắc'); }
     catch { toast('Không sao chép được. Hãy mở "Xem lời nhắc" và chép tay.'); }
@@ -270,7 +306,7 @@ function preview() {
   const unsure = draft.cards.filter(c => c.unsure && !c.dup).length;
   const groups = new Map();
   draft.cards.forEach((c, i) => {
-    const k = c.lang + '|' + c.topic;
+    const k = c.subject + '|' + c.topic;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(i);
   });
@@ -278,14 +314,14 @@ function preview() {
     const c = draft.cards[i];
     const tag = c.dup ? '<span class="tag">Đã có</span>' : c.unsure ? '<span class="tag">Cần xem lại</span>' : '';
     return `<div class="item ${c.on ? '' : 'off'}"><input type="checkbox" data-i="${i}" ${c.on ? 'checked' : ''} aria-label="Lưu ${esc(c.front)}">
-      <button data-edit="${i}"><b lang="${c.lang}">${esc(c.front)}</b><span>${esc(c.meaning)}</span>${tag}</button></div>`;
+      <button data-edit="${i}"><b>${esc(c.front)}</b><span>${esc(c.meaning)}</span>${tag}</button></div>`;
   };
   view.innerHTML = `<div class="top"><h1>Xem lại ${draft.cards.length} thẻ</h1></div>
     <p class="muted">Chạm vào thẻ để sửa, bỏ dấu chọn nếu không muốn lưu.${dup ? ` ${dup} thẻ đã có sẵn nên được bỏ qua.` : ''}</p>
     ${unsure ? `<div class="note">Claude đọc chưa chắc ${unsure} thẻ. Hãy so lại với ảnh.</div>` : ''}
     ${draft.bad.length ? `<details class="note"><summary>${draft.bad.length} dòng không đọc được</summary>${draft.bad.map(b => `<div class="small">${esc(b)}</div>`).join('')}</details>` : ''}
-    ${[...groups.values()].map(ids => `<section class="panel"><h2>${esc(draft.cards[ids[0]].topic)}</h2>
-      <p class="muted small">${LANGS[draft.cards[ids[0]].lang]}</p>${ids.map(row).join('')}</section>`).join('')}
+    ${subjectList()}${[...groups.values()].map((ids, g) => `<section class="panel"><h2>${esc(draft.cards[ids[0]].topic)}</h2>
+      <label class="field"><span class="small">Bộ thẻ</span>${subjectInput(draft.cards[ids[0]].subject, `data-group="${g}"`)}</label>${ids.map(row).join('')}</section>`).join('')}
     <div class="sticky"><button class="btn" id="cancel">Hủy</button><button class="btn main" id="save"></button></div>`;
   const count = () => {
     const n = draft.cards.filter(c => c.on).length;
@@ -293,6 +329,15 @@ function preview() {
     $('#save').disabled = !n;
   };
   count();
+  view.querySelectorAll('[data-group]').forEach(x => {
+    x.onchange = () => {
+      [...groups.values()][x.dataset.group].forEach(i => { draft.cards[i].subject = x.value.trim() || 'Chưa phân loại'; });
+      markDups(draft.cards);
+      const y = scrollY;
+      preview();
+      scrollTo(0, y);
+    };
+  });
   view.querySelectorAll('[data-i]').forEach(x => {
     x.onchange = () => {
       draft.cards[x.dataset.i].on = x.checked;
@@ -304,11 +349,8 @@ function preview() {
     b.onclick = () => {
       const i = +b.dataset.edit;
       openEditor(draft.cards[i], v => {
-        const c = { ...draft.cards[i], ...v, unsure: false };
-        const k = cardKey(c.lang, c.front);
-        c.dup = existingKeys().has(k) || draft.cards.some((o, j) => j !== i && o.on && cardKey(o.lang, o.front) === k);
-        c.on = !c.dup;
-        draft.cards[i] = c;
+        draft.cards[i] = { ...draft.cards[i], ...v, unsure: false };
+        markDups(draft.cards);
         const y = scrollY;
         preview();
         scrollTo(0, y);
@@ -328,10 +370,11 @@ function preview() {
 
 /* ---------- Bộ thẻ ---------- */
 function deckView() {
-  const tabs = [['all', 'Tất cả'], ['pi', 'Pali'], ['de', 'Đức']];
+  if (!used().some(s => s.id === deck.lang)) deck.lang = 'all';
+  const tabs = [['all', 'Tất cả'], ...used().map(s => [s.id, s.name])];
   view.innerHTML = `<div class="top"><h1>Bộ thẻ</h1><span class="muted">${cards.size} thẻ</span></div>
-    <input type="search" id="q" placeholder="Tìm từ hoặc nghĩa" aria-label="Tìm thẻ" value="${esc(deck.q)}">
-    <div class="tabs">${tabs.map(([k, t]) => `<button data-l="${k}" aria-pressed="${deck.lang === k}">${t}</button>`).join('')}</div>
+    <input type="search" id="q" placeholder="Tìm trong mọi thẻ" aria-label="Tìm thẻ" value="${esc(deck.q)}">
+    <div class="tabs">${tabs.map(([k, t]) => `<button data-l="${k}" aria-pressed="${deck.lang === k}">${esc(t)}</button>`).join('')}</div>
     <div id="list"></div>`;
   $('#q').oninput = e => { deck.q = e.target.value; drawList(); };
   const buttons = view.querySelectorAll('.tabs button');
@@ -349,16 +392,18 @@ function drawList() {
   const q = plain(deck.q.trim()), groups = new Map();
   [...cards.values()].sort((a, b) => a.created - b.created).forEach(c => {
     if (deck.lang !== 'all' && c.lang !== deck.lang) return;
-    if (q && !plain(`${c.front} ${c.meaning} ${c.topic}`).includes(q)) return;
+    if (q && !plain(`${c.front} ${c.meaning} ${c.topic} ${subjectOf(c.lang).name}`).includes(q)) return;
     const k = c.lang + '|' + c.topic;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(c);
   });
   const list = $('#list');
-  list.innerHTML = [...groups].reverse().map(([k, cs]) => `<details class="panel topic ${cs[0].lang}" data-k="${esc(k)}" ${q || deck.open.has(k) ? 'open' : ''}>
-    <summary>${esc(cs[0].topic)} <i>${cs.length}</i></summary>
-    ${cs.map(c => `<div class="item"><button data-id="${c.id}"><b lang="${c.lang}" class="${article(c)}">${esc(c.front)}</b><span>${esc(c.meaning)}</span></button></div>`).join('')}</details>`).join('')
-    || `<p class="muted" style="text-align:center;padding:2rem 0">${cards.size ? 'Không tìm thấy thẻ nào.' : 'Chưa có thẻ nào. Vào "Thêm thẻ" để bắt đầu.'}</p>`;
+  const one = deck.lang === 'all' ? '' : '<button class="btn" id="editSub">Sửa bộ này</button>';
+  list.innerHTML = ([...groups].reverse().map(([k, cs]) => `<details class="panel topic" style="--c:var(--s${subjects.findIndex(s => s.id === cs[0].lang) % 6})" data-k="${esc(k)}" ${q || deck.open.has(k) ? 'open' : ''}>
+    <summary>${esc(cs[0].topic)} <i>${cs.length}</i>${deck.lang === 'all' ? `<small>${esc(subjectOf(cs[0].lang).name)}</small>` : ''}</summary>
+    ${cs.map(c => `<div class="item"><button data-id="${c.id}"><b class="${article(c)}">${esc(c.front)}</b><span>${esc(c.meaning)}</span></button></div>`).join('')}</details>`).join('')
+    || `<p class="muted" style="text-align:center;padding:2rem 0">${cards.size ? 'Không tìm thấy thẻ nào.' : 'Chưa có thẻ nào. Vào "Thêm thẻ" để bắt đầu.'}</p>`) + one;
+  $('#editSub')?.addEventListener('click', () => openSubject(subjectOf(deck.lang)));
   list.querySelectorAll('details').forEach(d => {
     d.ontoggle = () => { if (!deck.q.trim()) deck.open[d.open ? 'add' : 'delete'](d.dataset.k); };
   });
@@ -366,28 +411,66 @@ function drawList() {
     b.onclick = () => {
       const c = cards.get(b.dataset.id);
       const refresh = msg => { const y = scrollY; toast(msg); deckView(); scrollTo(0, y); };
-      openEditor(c,
-        async v => { await commit({ put: [{ ...c, ...v, mod: Date.now() }] }); refresh('Đã lưu'); },
+      openEditor({ ...c, subject: subjectOf(c.lang).name },
+        async ({ subject, ...v }) => {
+          const subs = [...subjects], lang = findOrAdd(subs, subject);
+          await commit({ put: [{ ...c, ...v, lang, mod: Date.now() }], kv: { subjects: subs } });
+          subjects = subs;
+          refresh('Đã lưu');
+        },
         async () => { await commit({ del: [c.id] }); refresh('Đã xóa thẻ'); });
     };
   });
 }
 
-function openEditor(c, onSave, onDelete) {
+function openSubject(s) {
+  const mine = [...cards.values()].filter(c => c.lang === s.id);
+  editor.innerHTML = `<form method="dialog"><div class="top"><h1>Sửa bộ thẻ</h1><button type="button" class="icon" id="x" aria-label="Đóng">${ICON.close}</button></div>
+    <label class="field"><span>Tên bộ</span><input type="text" name="name" value="${esc(s.name)}" autocomplete="off"></label>
+    <label class="field"><span>Giọng đọc mặt trước</span><select name="voice"><option value="">Không đọc</option>${VOICES.map(([v, t]) => `<option value="${v}" ${s.voice === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <div class="pair"><button type="button" class="btn danger" id="del">Xóa bộ</button><button class="btn main">Lưu</button></div></form>`;
+  $('#x').onclick = () => editor.close();
+  $('form', editor).onsubmit = async e => {
+    e.preventDefault();
+    const v = Object.fromEntries(new FormData(e.target));
+    const name = v.name.normalize('NFC').trim();
+    if (!name) return $('[name=name]', editor).focus();
+    if (subjects.some(x => x.id !== s.id && x.name.toLowerCase() === name.toLowerCase())) return alert('Đã có bộ khác mang tên này.');
+    const subs = subjects.map(x => x.id === s.id ? { ...x, name, voice: v.voice } : x);
+    await commit({ kv: { subjects: subs } });
+    subjects = subs;
+    editor.close();
+    toast('Đã lưu');
+    deckView();
+  };
+  $('#del').onclick = async () => {
+    if (!confirm(`Xóa bộ "${s.name}" cùng ${mine.length} thẻ bên trong? Không thể lấy lại.`)) return;
+    const subs = subjects.filter(x => x.id !== s.id);
+    await commit({ del: mine.map(c => c.id), kv: { subjects: subs } });
+    subjects = subs;
+    editor.close();
+    toast('Đã xóa bộ thẻ');
+    deckView();
+  };
+  editor.showModal();
+}
+
+function openEditor(c, onSave, onDelete, title = 'Sửa thẻ') {
   const f = (k, label, area) => `<label class="field"><span>${label}</span>${area
     ? `<textarea name="${k}" rows="2">${esc(c[k])}</textarea>`
     : `<input type="text" name="${k}" value="${esc(c[k])}" autocomplete="off" autocapitalize="off">`}</label>`;
-  const langs = Object.entries(LANGS).map(([k, t]) => `<option value="${k}" ${c.lang === k ? 'selected' : ''}>${t}</option>`).join('');
-  editor.innerHTML = `<form method="dialog"><div class="top"><h1>Sửa thẻ</h1><button type="button" class="icon" id="x" aria-label="Đóng">${ICON.close}</button></div>
-    ${f('front', 'Từ')}${f('meaning', 'Nghĩa', 1)}${f('ipa', 'Phát âm')}${f('pos', 'Loại từ')}${f('ex', 'Ví dụ', 1)}${f('exVi', 'Dịch ví dụ', 1)}${f('note', 'Ghi chú', 1)}${f('topic', 'Chủ đề')}
-    <label class="field"><span>Ngôn ngữ</span><select name="lang">${langs}</select></label>
+  editor.innerHTML = `<form method="dialog"><div class="top"><h1>${title}</h1><button type="button" class="icon" id="x" aria-label="Đóng">${ICON.close}</button></div>
+    ${f('front', 'Mặt trước', 1)}${f('meaning', 'Mặt sau', 1)}
+    <label class="field"><span>Bộ thẻ</span>${subjectInput(c.subject, 'name="subject" placeholder="Chọn bộ có sẵn hoặc gõ tên mới"')}</label>${subjectList()}
+    ${f('topic', 'Chủ đề')}${f('note', 'Ghi chú', 1)}${f('ex', 'Ví dụ', 1)}${f('exVi', 'Dịch ví dụ', 1)}${f('ipa', 'Phát âm')}${f('pos', 'Phân loại')}
     <div class="${onDelete ? 'pair' : ''}">${onDelete ? '<button type="button" class="btn danger" id="del">Xóa thẻ</button>' : ''}<button class="btn main">Lưu</button></div></form>`;
   $('#x').onclick = () => editor.close();
   $('form', editor).onsubmit = e => {
     e.preventDefault();
     const v = Object.fromEntries([...new FormData(e.target)].map(([k, x]) => [k, x.normalize('NFC').trim()]));
     if (!v.front || !v.meaning) return $(`[name=${v.front ? 'meaning' : 'front'}]`, editor).focus();
-    v.topic ||= 'Chưa đặt tên';
+    v.topic ||= 'Chung';
+    v.subject ||= 'Chưa phân loại';
     editor.close();
     onSave(v);
   };
@@ -401,9 +484,9 @@ function settingsView() {
   const opt = (v, t) => `<option value="${v}" ${settings.dir === v ? 'selected' : ''}>${t}</option>`;
   view.innerHTML = `<div class="top" style="justify-content:flex-start"><a class="icon" href="#/" aria-label="Quay lại">${ICON.back}</a><h1>Cài đặt</h1></div>
     <section class="panel">
-      <label class="field"><span>Số từ mới mỗi ngày (cho mỗi ngôn ngữ)</span><input type="number" id="perDay" min="0" max="100" inputmode="numeric" value="${settings.perDay}"></label>
-      <label class="field"><span>Mặt trước của thẻ</span><select id="dir">${opt('front', 'Từ Đức / Pali')}${opt('back', 'Nghĩa tiếng Việt')}</select></label>
-      <label class="switch">Tự đọc từ tiếng Đức<input type="checkbox" id="speak" ${settings.speak ? 'checked' : ''}></label>
+      <label class="field"><span>Số thẻ mới mỗi ngày (cho mỗi bộ)</span><input type="number" id="perDay" min="0" max="100" inputmode="numeric" value="${settings.perDay}"></label>
+      <label class="field"><span>Khi học, hỏi bằng</span><select id="dir">${opt('front', 'Mặt trước (từ, câu hỏi)')}${opt('back', 'Mặt sau (nghĩa, câu trả lời)')}</select></label>
+      <label class="switch">Tự phát âm khi lật thẻ<input type="checkbox" id="speak" ${settings.speak ? 'checked' : ''}></label>
       <label class="switch">Chữ to hơn<input type="checkbox" id="big" ${settings.big ? 'checked' : ''}></label></section>
     <section class="panel stack"><div><h2>Sao lưu</h2><p class="muted" style="margin:0">Thẻ chỉ nằm trong máy này. Thỉnh thoảng hãy lưu một file ra Google Drive để phòng mất máy.
       ${lastBackup ? `<br>Lần gần nhất: ${new Date(lastBackup).toLocaleDateString('vi-VN')}.` : ''}</p></div>
@@ -424,8 +507,8 @@ function settingsView() {
 
 async function backup() {
   const d = new Date(), two = n => String(n).padStart(2, '0');
-  const name = `the-nho-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
-  const data = JSON.stringify({ app: 'the-nho', version: 1, settings, log, cards: [...cards.values()] });
+  const name = `flashcard-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+  const data = JSON.stringify({ app: 'flashcard', version: 2, settings, log, subjects: used(), cards: [...cards.values()] });
   // Trình duyệt chỉ cho chia sẻ một số loại file; .txt nằm trong số đó, .json thì không.
   const share = new File([data], name + '.txt', { type: 'text/plain' });
   if (matchMedia('(pointer:coarse)').matches && navigator.canShare?.({ files: [share] })) {
@@ -451,17 +534,30 @@ function download(data, name) {
 async function restore(file) {
   let data;
   try { data = JSON.parse(await file.text()); } catch { /* báo lỗi bên dưới */ }
-  const ok = data?.app === 'the-nho' && Array.isArray(data.cards)
-    && data.cards.every(c => c && /^[\w-]+$/.test(c.id) && Object.hasOwn(LANGS, c.lang)
+  const ok = ['flashcard', 'the-nho'].includes(data?.app) && Array.isArray(data.cards)
+    && data.cards.every(c => c && /^[\w-]+$/.test(c.id) && typeof c.lang === 'string'
       && typeof c.front === 'string' && typeof c.meaning === 'string' && typeof c.topic === 'string');
-  if (!ok) return toast('File này không phải bản sao lưu của Thẻ Nhớ.');
+  if (!ok) return toast('File này không phải bản sao lưu của Flashcard.');
+  // Bộ cùng tên thì gộp làm một, kể cả khi mã khác nhau giữa hai máy.
+  const subs = [...subjects], idMap = {};
+  for (const s of Array.isArray(data.subjects) ? data.subjects : LEGACY) {
+    if (!data.cards.some(c => c.lang === s.id)) continue;
+    idMap[s.id] = subs.some(x => x.id === s.id) ? s.id : findOrAdd(subs, String(s.name), VOICES.some(v => v[0] === s.voice) ? s.voice : '');
+  }
+  data.cards.forEach(c => { c.lang = idMap[c.lang] || findOrAdd(subs, 'Chưa phân loại'); });
   // Gộp: thẻ nào mới hơn thì giữ, không xóa thẻ đang có.
   const put = data.cards.filter(c => !cards.has(c.id) || (cards.get(c.id).mod || 0) < (c.mod || 0));
   const today = dayNumber(), theirs = data.log?.[today] || {}, ours = log[today] || {};
-  const newLog = { [today]: { pi: Math.max(ours.pi || 0, theirs.pi || 0), de: Math.max(ours.de || 0, theirs.de || 0) } };
-  const kv = { log: newLog };
+  const merged = { ...ours };
+  for (const [id, n] of Object.entries(theirs)) {
+    const to = idMap[id];
+    if (to) merged[to] = Math.max(merged[to] || 0, +n || 0);
+  }
+  const newLog = { [today]: merged };
+  const kv = { log: newLog, subjects: subs };
   if (!cards.size && data.settings) kv.settings = { ...settings, ...data.settings };
   await commit({ put, kv });
+  subjects = subs;
   log = newLog;
   if (kv.settings) { settings = kv.settings; applySettings(); }
   toast(`Đã khôi phục ${put.length} thẻ`);
@@ -474,7 +570,7 @@ function route() {
   if (editor.open) editor.close();
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   study = null;
-  const studying = page === 'study' && Object.hasOwn(LANGS, arg || '');
+  const studying = page === 'study' && subjects.some(s => s.id === arg);
   document.body.classList.toggle('study', studying);
   const tab = { add: 'add', deck: 'deck' }[page] || 'home';
   document.querySelectorAll('#nav a').forEach(a => {
@@ -486,10 +582,14 @@ function route() {
   scrollTo(0, 0);
 }
 
+// Bản đầu tiên chỉ có hai bộ cố định này.
+const LEGACY = [{ id: 'pi', name: 'Tiếng Pali', voice: '' }, { id: 'de', name: 'Tiếng Đức', voice: 'de-DE' }];
+
 async function main() {
   await openDb();
   (await allCards()).forEach(c => cards.set(c.id, c));
   settings = { ...settings, ...(await getKv('settings')) };
+  subjects = (await getKv('subjects')) || LEGACY.filter(s => [...cards.values()].some(c => c.lang === s.id));
   log = (await getKv('log')) || {};
   lastBackup = (await getKv('lastBackup')) || 0;
   applySettings();
@@ -503,4 +603,11 @@ main().catch(err => {
   console.error(err);
   view.innerHTML = '<div class="note">Không mở được dữ liệu trên máy. Hãy đóng app rồi mở lại. Nếu đang dùng chế độ ẩn danh, hãy chuyển sang cửa sổ thường.</div>';
 });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+if ('serviceWorker' in navigator) {
+  // Có bản mới thì tự mở lại, trừ khi đang học hoặc đang sửa dở.
+  const updating = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (updating && !study && !draft && !editor.open) location.reload();
+  });
+  navigator.serviceWorker.register('sw.js').catch(console.error);
+}

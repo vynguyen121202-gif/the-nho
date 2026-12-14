@@ -1,7 +1,7 @@
 {
-  "name": "Thẻ Nhớ",
-  "short_name": "Thẻ Nhớ",
-  "description": "Flashcard tiếng Đức và tiếng Pali, học không cần mạng",
+  "name": "Flashcard",
+  "short_name": "Flashcard",
+  "description": "Học bằng flashcard mọi thứ cần nhớ, không cần mạng",
   "lang": "vi",
   "start_url": "./",
   "scope": "./",

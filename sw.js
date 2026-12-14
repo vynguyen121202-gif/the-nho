@@ -1,6 +1,6 @@
 // Giữ toàn bộ app trong máy để mở được khi không có mạng.
 // Mỗi lần sửa app: tăng số phiên bản để điện thoại tải bản mới.
-const CACHE = 'the-nho-v1';
+const CACHE = 'flashcard-v2';
 const FILES = ['./', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/content.js',
   'js/db.js', 'js/fsrs.js', 'js/parse.js', 'icons/icon-192.png', 'icons/icon-512.png'];
 
@@ -11,7 +11,7 @@ self.addEventListener('install', e => {
 });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys()
-    .then(ks => Promise.all(ks.filter(k => k.startsWith('the-nho-') && k !== CACHE).map(k => caches.delete(k))))
+    .then(ks => Promise.all(ks.filter(k => /^(the-nho|flashcard)-v/.test(k) && k !== CACHE).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {
