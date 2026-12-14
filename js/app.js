@@ -3,7 +3,8 @@ import { planRound, cardMode, answerCard, isKnown, typeSide, checkAnswer, specia
 import { speak, stopSound, playBlob, record } from './sound.js';
 import { parseCards, cardKey, plain, isGerman } from './parse.js';
 import { openDb, allCards, getKv, getAudio, save } from './db.js';
-import { PROMPT, SAMPLE } from './content.js';
+import { PROMPT, SAMPLE, askExamples } from './content.js';
+import { findSounds, fetchSound, canLookup } from './lookup.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view'), editor = $('#editor');
@@ -153,7 +154,8 @@ function setupView(id) {
     <section class="panel"><h2>Cách trả lời</h2>${seg('input', [['swipe', 'Lướt thẻ'], ['type', 'Gõ từ']])}
       <p class="muted" style="margin:0">${cfg.input === 'type' ? 'App cho nghĩa, bạn gõ từ. App tự chấm đúng hay sai. Thẻ có đáp án dài vẫn dùng lướt.'
         : 'Lướt phải nếu nhớ, lướt trái nếu quên. Thẻ quên từ 2 lần sẽ chuyển sang 3 nút Quên, Khó, Dễ.'}</p></section>
-    <a class="btn main big" ${n || cfg.by === 'topic' ? `href="#/study/${id}"` : 'aria-disabled="true"'}>${n ? `Bắt đầu, ${n} thẻ` : cfg.by === 'topic' ? `Ôn lại cả bài, ${total} thẻ` : 'Đã xong hôm nay'}</a>`;
+    <a class="btn main big" ${n || cfg.by === 'topic' ? `href="#/study/${id}"` : 'aria-disabled="true"'}>${n ? `Bắt đầu, ${n} thẻ` : cfg.by === 'topic' ? `Ôn lại cả bài, ${total} thẻ` : 'Đã xong hôm nay'}</a>
+    ${lacking(s).any ? `<a class="btn text" href="#/fill/${id}">Bổ sung ví dụ, âm thanh</a>` : ''}`;
   const set = async change => { await setConfig(s, change); const y = scrollY; setupView(id); scrollTo(0, y); };
   view.querySelectorAll('[data-set]').forEach(b => {
     b.onclick = () => set(b.dataset.set === 'by' && b.dataset.v === 'topic'
@@ -169,7 +171,7 @@ const article = c => (isGerman(subjectOf(c.lang).name) && /^(der|die|das) /.exec
 const daysText = n => n < 1 ? 'học lại' : n < 31 ? `${n} ngày` : n < 360 ? `${Math.round(n / 30)} tháng` : '1 năm';
 const sizeOf = s => s.length > 60 ? 's' : s.length > 26 ? 'l' : s.length > 13 ? 'm' : '';
 const canSay = c => c.audio || subjectOf(c.lang).voice;
-const sayButton = c => canSay(c) ? `<button class="icon say" type="button" data-say aria-label="Nghe phát âm">${ICON.say}</button>` : '';
+const sayButton = c => canSay(c) ? `<button class="icon say" type="button" data-say aria-label="Nghe phát âm">${ICON.say}</button>${c.audio && c.heard ? `<div class="heard">đọc dạng gốc: ${esc(c.heard)}</div>` : ''}` : '';
 const wordHtml = c => {
   const a = article(c), rest = a ? c.front.slice(4) : c.front;
   return `<div class="word ${sizeOf(c.front)}" lang="${subjectOf(c.lang).voice}">${a ? `<span class="art ${a}">${a}</span> ` : ''}${esc(rest)}</div>`;
@@ -422,22 +424,36 @@ document.addEventListener('keydown', e => {
 
 /* ---------- Thêm thẻ ---------- */
 const existingKeys = () => new Set([...cards.values()].map(c => cardKey(subjectOf(c.lang).name, c.front)));
+// Phần thẻ cũ còn trống mà thẻ mới có. Ví dụ và bản dịch luôn đi cùng nhau.
+function missingParts(old, c) {
+  const add = {};
+  if (!old.ex && c.ex) Object.assign(add, { ex: c.ex, exVi: c.exVi });
+  for (const f of ['ipa', 'pos', 'note']) if (!old[f] && c[f]) add[f] = c[f];
+  if (!old.audio && c.src && old.src !== c.src) add.src = c.src;
+  return Object.keys(add).length ? add : null;
+}
 function markDups(list) {
-  const seen = existingKeys();
+  const mine = new Map([...cards.values()].map(c => [cardKey(subjectOf(c.lang).name, c.front), c])), seen = new Set();
   for (const c of list) {
-    const k = cardKey(c.subject, c.front), dup = seen.has(k);
-    if (c.dup !== dup) { c.dup = dup; c.on = !dup; }
+    const k = cardKey(c.subject, c.front), old = mine.get(k), dup = !!old || seen.has(k);
+    const fill = old && !seen.has(k) && missingParts(old, c) ? old.id : '';
+    if (c.dup !== dup || c.fill !== fill) { c.dup = dup; c.fill = fill; c.on = !dup || !!fill; }
     seen.add(k);
   }
 }
 
-async function addCards(list) {
+async function addCards(all) {
+  const list = all.filter(c => !c.fill);
   const now = Date.now(), subs = [...subjects], audio = {};
   const put = list.map((c, i) => {
-    const { on, dup, unsure, subject, snd, ...rest } = c, id = crypto.randomUUID();
+    const { on, dup, fill, unsure, subject, snd, ...rest } = c, id = crypto.randomUUID();
     if (snd) audio[id] = snd;
     return { ...rest, audio: !!snd, lang: findOrAdd(subs, subject), id, created: now + i, mod: now, reps: 0, lapses: 0 };
   });
+  for (const c of all) {
+    const old = c.fill && cards.get(c.fill);
+    if (old) put.push({ ...old, ...missingParts(old, c), mod: now });
+  }
   await commit({ put, audio, kv: { subjects: subs } });
   subjects = subs;
   navigator.storage?.persist?.(); // xin trình duyệt không tự xóa dữ liệu
@@ -500,8 +516,8 @@ function add() {
 }
 
 function preview() {
-  const dup = draft.cards.filter(c => c.dup).length;
-  const unsure = draft.cards.filter(c => c.unsure && !c.dup).length;
+  const dup = draft.cards.filter(c => c.dup && !c.fill).length;
+  const unsure = draft.cards.filter(c => c.unsure && c.on).length;
   const groups = new Map();
   draft.cards.forEach((c, i) => {
     const k = c.subject + '|' + c.topic;
@@ -510,9 +526,9 @@ function preview() {
   });
   const row = i => {
     const c = draft.cards[i];
-    const tag = c.dup ? '<span class="tag">Đã có</span>' : c.unsure ? '<span class="tag">Cần xem lại</span>' : '';
+    const tag = c.fill ? `<span class="tag new">${c.ex && !cards.get(c.fill).ex ? 'Bổ sung ví dụ' : 'Bổ sung thẻ cũ'}</span>` : c.dup ? '<span class="tag">Đã có</span>' : c.unsure ? '<span class="tag">Cần xem lại</span>' : '';
     return `<div class="item ${c.on ? '' : 'off'}"><input type="checkbox" data-i="${i}" ${c.on ? 'checked' : ''} aria-label="Lưu ${esc(c.front)}">
-      <button data-edit="${i}"><b>${esc(c.front)}</b><span>${esc(c.meaning)}</span>${tag}</button></div>`;
+      <button data-edit="${i}"><b>${esc(c.front)}</b><span>${esc(c.meaning)}</span>${c.fill && c.ex ? `<span class="small">${esc(c.ex)}</span>` : ''}${tag}</button></div>`;
   };
   view.innerHTML = `<div class="top"><h1>Xem lại ${draft.cards.length} thẻ</h1></div>
     <p class="muted">Chạm vào thẻ để sửa, bỏ dấu chọn nếu không muốn lưu.${dup ? ` ${dup} thẻ đã có sẵn nên được bỏ qua.` : ''}</p>
@@ -561,9 +577,73 @@ function preview() {
     const list = draft.cards.filter(c => c.on);
     try { await addCards(list); } catch { e.target.disabled = false; return; }
     draft = null;
-    toast(`Đã lưu ${list.length} thẻ`);
-    location.hash = '#/';
+    const filled = list.filter(c => c.fill).length, fresh = list.length - filled;
+    toast([fresh && `Đã lưu ${fresh} thẻ`, filled && `bổ sung ${filled} thẻ cũ`].filter(Boolean).join(', ').replace(/^b/, 'Đã b'));
+    // Thẻ ngoại ngữ còn thiếu ví dụ hoặc âm thanh thì hỏi bổ sung luôn.
+    const need = used().find(s => list.some(c => plain(c.subject) === plain(s.name)) && lacking(s).any);
+    location.hash = need ? `#/fill/${need.id}` : '#/';
   };
+}
+
+/* ---------- Bổ sung ví dụ và âm thanh (chỉ cho ngoại ngữ) ---------- */
+function lacking(s) {
+  const pool = s.voice ? poolOf(s.id).sort((a, b) => b.created - a.created) : [];
+  const sound = pool.filter(c => !c.audio), ex = pool.filter(c => !c.ex && c.pos !== 'cụm từ');
+  return { total: pool.length, sound, ex, any: sound.length + ex.length > 0 };
+}
+let searching = null; // { id, done, total } khi đang tìm âm thanh
+
+function fillView(id) {
+  const s = subjectOf(id), need = lacking(s), busy = searching?.id === id;
+  const rows = list => `<details><summary>Xem ${list.length} thẻ còn thiếu</summary>${list.map(c => `<div class="item"><button data-id="${c.id}"><b>${esc(c.front)}</b><span>${esc(c.meaning)}</span></button></div>`).join('')}</details>`;
+  view.innerHTML = `<div class="top left-top"><a class="icon" href="#/" aria-label="Quay lại">${ICON.back}</a><h1>Bổ sung cho ${esc(s.name)}</h1></div>
+    <section class="panel stack"><div><h2>Âm thanh</h2><p class="muted" id="sndInfo" style="margin:0"></p></div>
+      ${need.sound.length ? `${canLookup(s.voice) ? '<button class="btn main" id="find"></button>' : ''}
+        <p class="muted small" style="margin:0">Có sẵn file hoặc link? Mở danh sách dưới đây, chạm vào từng thẻ để thêm hoặc tự ghi âm.</p>${rows(need.sound)}` : ''}</section>
+    <section class="panel stack"><div><h2>Ví dụ</h2><p class="muted" style="margin:0">${need.ex.length ? `${need.ex.length} từ chưa có câu ví dụ.` : 'Từ nào cũng đã có ví dụ.'}</p></div>
+      ${need.ex.length ? `<button class="btn main" id="ask">Nhờ Claude tìm ví dụ</button>
+        <p class="muted small" style="margin:0">Nút này sao chép danh sách từ. Dán vào Claude, rồi chép kết quả về mục Thêm thẻ. Nếu bạn có nguồn riêng, gửi kèm link hoặc phụ đề.</p>${rows(need.ex)}` : ''}</section>
+    <a class="btn" href="#/">${need.any ? 'Để sau' : 'Xong'}</a>`;
+  const info = () => {
+    const have = need.total - lacking(s).sound.length;
+    $('#sndInfo').textContent = `${have}/${need.total} thẻ có âm thanh riêng.${have < need.total ? ' Thẻ còn lại dùng giọng của máy nếu có.' : ''}`;
+    const b = $('#find');
+    if (b) { b.disabled = !!searching; b.textContent = searching?.id === id ? `Đang tìm ${searching.done}/${searching.total}` : 'Tìm giúp tôi trên mạng'; }
+  };
+  info();
+  $('#find')?.addEventListener('click', async () => {
+    const list = need.sound, job = searching = { id, done: 0, total: list.length };
+    const here = () => location.hash === `#/fill/${id}`;
+    let got = 0, msg;
+    info();
+    try {
+      await findSounds(list, s.voice, {
+        alive: () => searching === job && here(),
+        onStep: n => { job.done = n; if (here()) info(); },
+        onFound: async (c, blob, heard) => {
+          const now = cards.get(c.id);
+          if (!now || now.audio) return;
+          await commit({ put: [{ ...now, audio: true, heard, mod: Date.now() }], audio: { [c.id]: blob } });
+          got++;
+        },
+      });
+      msg = got === list.length ? `Đã thêm âm thanh cho cả ${got} thẻ` : `Tìm được ${got}/${list.length}. Thẻ còn thiếu bạn có thể tự thêm.`;
+    } catch (err) {
+      console.warn(err);
+      msg = got ? `Mất kết nối, mới thêm được ${got} thẻ.` : 'Không kết nối được. Hãy kiểm tra mạng rồi thử lại.';
+    }
+    searching = null;
+    if (here()) { toast(msg); fillView(id); }
+  });
+  $('#ask')?.addEventListener('click', async () => {
+    const some = need.ex.slice(0, 40), cell = x => (x || '-').replace(/\|/g, '/').replace(/\n/g, '<br>');
+    const groups = topicsOf(some).map(t => `# ${s.name} | ${t}\n` + some.filter(c => c.topic === t)
+      .map(c => [c.front, c.ipa, c.pos, c.meaning, '', '', c.note].map(cell).join(' | ')).join('\n')).join('\n');
+    try { await navigator.clipboard.writeText(askExamples(groups)); } catch { return toast('Không sao chép được. Hãy thử lại.'); }
+    toast(need.ex.length > 40 ? 'Đã chép 40 từ đầu. Dán vào Claude nhé.' : 'Đã chép. Dán vào Claude nhé.');
+  });
+  view.querySelectorAll('[data-id]').forEach(b => { b.onclick = () => editCard(b.dataset.id, () => fillView(id)); });
+  if (busy) info();
 }
 
 /* ---------- Bộ thẻ ---------- */
@@ -606,20 +686,22 @@ function drawList() {
     d.ontoggle = () => { if (!deck.q.trim()) deck.open[d.open ? 'add' : 'delete'](d.dataset.k); };
   });
   list.querySelectorAll('[data-id]').forEach(b => {
-    b.onclick = () => {
-      const c = cards.get(b.dataset.id);
-      const refresh = msg => { const y = scrollY; toast(msg); deckView(); scrollTo(0, y); };
-      openEditor({ ...c, subject: subjectOf(c.lang).name },
+    b.onclick = () => editCard(b.dataset.id, deckView);
+  });
+}
+
+function editCard(id, redraw) {
+  const c = cards.get(id);
+  const refresh = msg => { const y = scrollY; toast(msg); redraw(); scrollTo(0, y); };
+  openEditor({ ...c, subject: subjectOf(c.lang).name },
         async ({ subject, snd, ...v }) => {
           const subs = [...subjects], lang = findOrAdd(subs, subject);
           const audio = snd === undefined ? {} : { [c.id]: snd };
-          await commit({ put: [{ ...c, ...v, lang, audio: snd === undefined ? !!c.audio : !!snd, mod: Date.now() }], audio, kv: { subjects: subs } });
+          await commit({ put: [{ ...c, ...v, lang, audio: snd === undefined ? !!c.audio : !!snd, heard: snd === undefined ? c.heard || '' : '', mod: Date.now() }], audio, kv: { subjects: subs } });
           subjects = subs;
           refresh('Đã lưu');
         },
         async () => { await commit({ del: [c.id] }); refresh('Đã xóa thẻ'); });
-    };
-  });
 }
 
 function openSubject(s) {
@@ -661,7 +743,7 @@ function openSubject(s) {
 }
 
 const soundField = () => `<div class="field"><span>Âm thanh của thẻ</span><div class="sound">
-  <button type="button" class="btn" id="rec"></button><button type="button" class="btn" id="pick">Chọn file</button>
+  <button type="button" class="btn" id="rec"></button><button type="button" class="btn" id="pick">Chọn file</button><button type="button" class="btn" id="link">Dán link</button>
   <button type="button" class="btn" id="hear">Nghe</button><button type="button" class="btn danger" id="drop">Xóa</button></div>
   <input type="file" id="sndFile" accept="audio/*" hidden></div>`;
 
@@ -696,6 +778,14 @@ function openEditor(c, onSave, onDelete, title = 'Sửa thẻ') {
   };
   $('#hear').onclick = async () => playBlob(snd || await getAudio(c.id)).catch(() => alert('Không phát được bản ghi này.'));
   $('#drop').onclick = () => { snd = null; paint(); };
+  $('#link').onclick = async () => {
+    const url = prompt('Dán link trực tiếp tới file âm thanh (.mp3, .ogg)');
+    if (!url) return;
+    const blob = await fetchSound(url.trim()).catch(() => null);
+    if (!blob) return alert('Không tải được từ link này. Link YouTube hoặc trang web không dùng được, chỉ dùng link thẳng tới file âm thanh. Bạn có thể tải file về máy rồi bấm Chọn file.');
+    snd = blob;
+    if ($('#rec')) paint();
+  };
   $('#pick').onclick = () => $('#sndFile').click();
   $('#sndFile').onchange = e => {
     const file = e.target.files[0];
@@ -732,7 +822,8 @@ function settingsView() {
     <details class="panel"><summary>Không nghe thấy phát âm?</summary>
       <ol><li>Kiểm tra âm lượng phương tiện của điện thoại.</li>
       <li>Mở Cài đặt của Android, tìm "Chuyển văn bản thành giọng nói", rồi cài dữ liệu giọng nói cho tiếng Đức. Cài xong thì nghe được cả khi không có mạng.</li>
-      <li>Tiếng Pali chưa có giọng đọc thật. App mượn giọng Sinhala, Hindi hoặc Indonesia nếu máy có, nên chỉ gần đúng. Cài giọng Sinhala để nghe sát nhất.</li>
+      <li>Âm thanh thật: mở Cách học của bộ thẻ, chọn "Bổ sung ví dụ, âm thanh". App tải từ Wikimedia Commons và Digital Pāḷi Dictionary (CC BY-NC-SA 4.0), chỉ gửi đi từ cần tìm. Tải xong nghe được khi không có mạng.</li>
+      <li>Từ Pali chưa có âm thanh thì app mượn giọng Sinhala, Hindi hoặc Indonesia nếu máy có, nên chỉ gần đúng. Cài giọng Sinhala để nghe sát nhất.</li>
       <li>Muốn chuẩn, hãy ghi âm giọng thầy cô hoặc chọn file âm thanh: vào Bộ thẻ, chạm vào thẻ, tìm mục "Âm thanh của thẻ".</li></ol></details>
     <section class="panel stack"><div><h2>Sao lưu</h2><p class="muted" style="margin:0">Thẻ chỉ nằm trong máy này. Thỉnh thoảng hãy lưu một file ra Google Drive để phòng mất máy.
       ${lastBackup ? `<br>Lần gần nhất: ${new Date(lastBackup).toLocaleDateString('vi-VN')}.` : ''}</p></div>
@@ -833,6 +924,7 @@ function route() {
     $('#toast').classList.remove('on'); // không che nút chấm
     startStudy(arg);
   } else if (page === 'setup' && exists) setupView(arg);
+  else if (page === 'fill' && exists) fillView(arg);
   else ({ add, deck: deckView, settings: settingsView }[page] || home)();
   scrollTo(0, 0);
 }

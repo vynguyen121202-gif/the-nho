@@ -150,6 +150,8 @@ ol{margin:.5rem 0 1rem;padding-left:1.3rem} li{margin-bottom:.35rem}
 .item input[type=checkbox]{width:1.5rem;height:1.5rem;flex:none;accent-color:var(--main);margin:0}
 .item button{flex:1;text-align:left;border:0;background:none;padding:.15rem 0;min-width:0;min-height:2.8rem}
 .item b{display:block;overflow-wrap:anywhere;font-size:1.06rem} .item span{display:block;color:var(--muted);line-height:1.35}
+.item .tag.new{background:var(--soft);color:var(--main)}
+.heard{font-size:.88rem;font-weight:500;opacity:.75;margin-top:.25rem}
 .item.off b,.item.off span:not(.tag){opacity:.6}
 .item .tag{display:inline-block;font-size:.8rem;font-weight:600;border-radius:7px;padding:.05rem .45rem;background:var(--warn-bg);color:var(--warn);margin-top:.2rem}
 .sticky{position:sticky;bottom:calc(4.1rem + env(safe-area-inset-bottom));display:grid;grid-template-columns:auto 1fr;gap:.6rem;padding:.7rem 0;background:var(--bg)}

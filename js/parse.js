@@ -44,7 +44,9 @@ export function parseCards(text) {
     if (c.length < 4 || !val(0) || !val(3)) { bad.push(line); continue; }
     const card = {};
     FIELDS.forEach((f, i) => { card[f] = val(i); });
-    if (c.length > 7) card.note = c.slice(6).join(' · ');
+    const extra = c.slice(7).filter(x => !/^[-–—]?$/.test(x)), link = extra.find(x => /^https:\/\/\S+$/.test(x));
+    if (link) card.src = link; // cột 8: link file âm thanh
+    card.note = [card.note, ...extra.filter(x => x !== link)].filter(Boolean).join(' · ');
     card.unsure = FIELDS.some(f => card[f].includes('(?)'));
     FIELDS.forEach(f => { card[f] = card[f].replace(/\s*\(\?\)/g, '').replace(/\s*<br\s*\/?>\s*/gi, '\n').trim(); });
     if (!card.front || !card.meaning) { bad.push(line); continue; }
