@@ -5,6 +5,7 @@ Mỗi khi tôi gửi ảnh (sách in, vở viết tay, ảnh chụp màn hình),
 Dòng đầu của mỗi nhóm:
 # Tên bộ | Tên chủ đề ngắn
 Tên bộ là môn học hoặc lĩnh vực, ví dụ: Tiếng Đức, Tiếng Pali, Tiếng Anh, Lịch sử, Luật lao động. Nếu tôi nói tên bộ thì dùng đúng tên đó. Cùng một lĩnh vực thì luôn dùng cùng một tên.
+Tên chủ đề là tên bài học. Nếu tôi nói tên bài hoặc trong ảnh có ghi (ví dụ: Bài 3, Lektion 5) thì dùng tên đó.
 Sau đó mỗi dòng là một thẻ, đúng 7 cột, ngăn bằng dấu |
 mặt trước | phát âm | phân loại | mặt sau | ví dụ | dịch ví dụ | ghi chú
 Cột nào không có thì ghi dấu - . Không dùng dấu | bên trong nội dung. Muốn xuống dòng trong một cột thì viết <br>. Không viết dòng tiêu đề cột.

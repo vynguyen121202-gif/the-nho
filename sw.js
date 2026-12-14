@@ -1,8 +1,9 @@
 // Giữ toàn bộ app trong máy để mở được khi không có mạng.
 // Mỗi lần sửa app: tăng số phiên bản để điện thoại tải bản mới.
-const CACHE = 'flashcard-v2';
+const CACHE = 'flashcard-v3';
 const FILES = ['./', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/content.js',
-  'js/db.js', 'js/fsrs.js', 'js/parse.js', 'icons/icon-192.png', 'icons/icon-512.png'];
+  'js/db.js', 'js/fsrs.js', 'js/parse.js', 'js/quiz.js', 'js/sound.js',
+  'fonts/nunito-latin.woff2', 'fonts/nunito-latin-ext.woff2', 'fonts/nunito-vietnamese.woff2', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE)
