@@ -432,13 +432,26 @@ function missingParts(old, c) {
   if (!old.audio && c.src && old.src !== c.src) add.src = c.src;
   return Object.keys(add).length ? add : null;
 }
+// Hai nghĩa có chung ít nhất một chữ có nghĩa thì coi là cùng một từ (bàn / cái bàn). Đèn và hòn đảo thì khác.
+const STOP = new Set(["cai","con","su","nguoi","cua","va","nhung","cac","la","mot","dang","hoac","noi"]);
+const meaningWords = m => new Set(plain(m).split(/[^\p{L}\d]+/u).filter(w => w && !STOP.has(w)));
+const sameCard = (a, b) => {
+  if (a.topic === b.topic) return true;
+  const x = meaningWords(a.meaning), y = meaningWords(b.meaning);
+  return !x.size || !y.size || [...x].some(w => y.has(w));
+};
 function markDups(list) {
-  const mine = new Map([...cards.values()].map(c => [cardKey(subjectOf(c.lang).name, c.front), c])), seen = new Set();
+  const mine = new Map(), seen = [];
+  for (const c of cards.values()) {
+    const k = cardKey(subjectOf(c.lang).name, c.front);
+    mine.set(k, [...mine.get(k) || [], c]);
+  }
   for (const c of list) {
-    const k = cardKey(c.subject, c.front), old = mine.get(k), dup = !!old || seen.has(k);
-    const fill = old && !seen.has(k) && missingParts(old, c) ? old.id : '';
+    const k = cardKey(c.subject, c.front), old = (mine.get(k) || []).find(o => sameCard(o, c));
+    const twin = seen.some(o => o.k === k && sameCard(o, c)), dup = !!old || twin;
+    const fill = old && !twin && missingParts(old, c) ? old.id : '';
     if (c.dup !== dup || c.fill !== fill) { c.dup = dup; c.fill = fill; c.on = !dup || !!fill; }
-    seen.add(k);
+    seen.push({ k, topic: c.topic, meaning: c.meaning });
   }
 }
 
@@ -480,7 +493,8 @@ function add() {
     <section class="panel"><h2>2. Dán kết quả</h2>
       <p class="muted">Bạn sẽ được xem lại trước khi lưu.</p>
       <button class="btn main" id="paste">Dán kết quả</button>
-      <textarea id="text" rows="3" style="margin-top:.65rem" aria-label="Kết quả của Claude" placeholder="Hoặc nhấn giữ vào đây để dán"></textarea></section>
+      <textarea id="text" rows="3" style="margin-top:.65rem" aria-label="Kết quả của Claude" placeholder="Hoặc nhấn giữ vào đây để dán"></textarea>
+      <button class="btn" id="openFile" style="margin-top:.65rem">Mở file bài (.txt)</button><input type="file" id="deckFile" accept=".txt,text/plain" hidden></section>
     <button class="btn" id="manual" style="margin-bottom:.9rem">Tự viết một thẻ</button>
     <details class="panel" ${cards.size ? '' : 'open'}><summary>Cài lời nhắc cho Claude (làm một lần)</summary>
       <ol><li>Bấm nút sao chép bên dưới.</li><li>Trong Claude, tạo một Project tên "Flashcard".</li>
@@ -499,6 +513,14 @@ function add() {
     readPasted(text);
   };
   $('#text').addEventListener('paste', () => setTimeout(() => $('#text') && readPasted($('#text').value)));
+  // File chỉ được đọc ngay trong máy, không gửi đi đâu.
+  $('#openFile').onclick = () => $('#deckFile').click();
+  $('#deckFile').onchange = async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.size > 5e6) return toast('File quá lớn. Hãy chia thành nhiều bài nhỏ hơn.');
+    readPasted(await file.text());
+  };
   $('#manual').onclick = () => {
     const last = [...cards.values()].reduce((m, c) => !m || c.created > m.created ? c : m, null);
     const blank = { front: '', ipa: '', pos: '', meaning: '', ex: '', exVi: '', note: '',
@@ -588,7 +610,9 @@ function preview() {
 /* ---------- Bổ sung ví dụ và âm thanh (chỉ cho ngoại ngữ) ---------- */
 function lacking(s) {
   const pool = s.voice ? poolOf(s.id).sort((a, b) => b.created - a.created) : [];
-  const sound = pool.filter(c => !c.audio), ex = pool.filter(c => !c.ex && c.pos !== 'cụm từ');
+  const words = pool.filter(c => typeSide(c) === 'front' && !/\?$/.test(c.front.trim()));
+  const sound = words.filter(c => !c.audio), ex = words.filter(c => !c.ex && c.pos !== 'cụm từ');
+  pool.length = words.length;
   return { total: pool.length, sound, ex, any: sound.length + ex.length > 0 };
 }
 let searching = null; // { id, done, total } khi đang tìm âm thanh
