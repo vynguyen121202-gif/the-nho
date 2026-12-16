@@ -163,7 +163,24 @@ function setupView(id) {
       : { [b.dataset.set]: b.dataset.v });
   });
   view.querySelectorAll('[data-day]').forEach(b => { b.onclick = () => set({ perDay: +b.dataset.day }); });
-  view.querySelectorAll('[data-topic]').forEach(b => { b.onclick = () => set({ topic: topics[b.dataset.topic] }); });
+  view.querySelectorAll('[data-topic]').forEach(b => { b.onclick = () => askTopic(s, topics[b.dataset.topic]); });
+}
+
+// Chạm vào một bài thì hỏi lại trước khi học.
+function askTopic(s, t) {
+  const pool = poolOf(s.id).filter(c => c.topic === t), left = pool.filter(c => !isKnown(c)).length;
+  editor.innerHTML = `<form method="dialog"><h2>Bạn muốn học ${esc(/^bài/i.test(t) ? t : 'bài ' + t)}?</h2>
+    <p class="muted">Tổng ${pool.length} thẻ${left < pool.length ? `, còn ${left} thẻ chưa thuộc` : ''}.</p>
+    <div class="pair"><button type="button" class="btn" id="back">Quay lại</button><button class="btn main" id="go">Học bài này</button></div></form>`;
+  $('#back').onclick = () => editor.close();
+  $('form', editor).onsubmit = async e => {
+    e.preventDefault();
+    editor.close();
+    await setConfig(s, { by: 'topic', topic: t });
+    location.hash = `#/study/${s.id}`;
+  };
+  editor.showModal();
+  $('#go').focus();
 }
 
 /* ---------- Học ---------- */
@@ -671,22 +688,18 @@ function fillView(id) {
 }
 
 /* ---------- Bộ thẻ ---------- */
-function deckView() {
-  if (!used().some(s => s.id === deck.lang)) deck.lang = 'all';
-  const tabs = [['all', 'Tất cả'], ...used().map(s => [s.id, s.name])];
-  view.innerHTML = `<div class="top"><h1>Bộ thẻ</h1><span class="muted">${cards.size} thẻ</span></div>
-    <input type="search" id="q" placeholder="Tìm trong mọi thẻ" aria-label="Tìm thẻ" value="${esc(deck.q)}">
-    <div class="tabs">${tabs.map(([k, t]) => `<button data-l="${k}" aria-pressed="${deck.lang === k}">${esc(t)}</button>`).join('')}</div>
+// Trang đầu chỉ hiện các bộ; chạm vào một bộ mới thấy các bài bên trong.
+const countText = pool => `${pool.length} thẻ · ${topicsOf(pool).length} bài`;
+function deckView(id = deck.lang) {
+  if (!used().some(s => s.id === id)) id = 'all';
+  if (id !== deck.lang) deck.q = '';
+  deck.lang = id;
+  const s = id === 'all' ? null : subjectOf(id);
+  view.innerHTML = (s ? `<div class="top left-top"><a class="icon" href="#/deck" aria-label="Quay lại">${ICON.back}</a><div><h1>${esc(s.name)}</h1><span class="muted">${countText(poolOf(id))}</span></div></div>`
+    : `<div class="top"><h1>Bộ thẻ</h1><span class="muted">${cards.size} thẻ</span></div>`)
+    + `<input type="search" id="q" placeholder="${s ? 'Tìm trong bộ này' : 'Tìm trong mọi thẻ'}" aria-label="Tìm thẻ" value="${esc(deck.q)}">
     <div id="list"></div>`;
   $('#q').oninput = e => { deck.q = e.target.value; drawList(); };
-  const buttons = view.querySelectorAll('.tabs button');
-  buttons.forEach(b => {
-    b.onclick = () => {
-      deck.lang = b.dataset.l;
-      buttons.forEach(x => x.setAttribute('aria-pressed', x === b));
-      drawList();
-    };
-  });
   drawList();
 }
 
@@ -700,8 +713,14 @@ function drawList() {
     groups.get(k).push(c);
   });
   const list = $('#list');
+  if (deck.lang === 'all' && !q) {
+    list.innerHTML = used().map(s => `<a class="tile subj" href="#/deck/${s.id}" style="${colorOf(s.id)}">
+      <div><h2>${esc(s.name)}</h2><p>${countText(poolOf(s.id))}</p></div>${ICON.right}</a>`).join('')
+      || `<p class="muted" style="text-align:center;padding:2rem 0">Chưa có thẻ nào. Vào "Thêm thẻ" để bắt đầu.</p>`;
+    return;
+  }
   const one = deck.lang === 'all' ? '' : '<button class="btn" id="editSub">Sửa bộ này</button>';
-  list.innerHTML = ([...groups].reverse().map(([k, cs]) => `<details class="panel topic" style="--c:var(--s${subjects.findIndex(s => s.id === cs[0].lang) % 6})" data-k="${esc(k)}" ${q || deck.open.has(k) ? 'open' : ''}>
+  list.innerHTML = ([...groups].map(([k, cs]) => `<details class="panel topic" style="--c:var(--s${subjects.findIndex(s => s.id === cs[0].lang) % 6})" data-k="${esc(k)}" ${q || deck.open.has(k) ? 'open' : ''}>
     <summary>${esc(cs[0].topic)} <i>${cs.length}</i>${deck.lang === 'all' ? `<small>${esc(subjectOf(cs[0].lang).name)}</small>` : ''}</summary>
     ${cs.map(c => `<div class="item"><button data-id="${c.id}"><b class="${article(c)}">${esc(c.front)}</b><span>${esc(c.meaning)}</span></button></div>`).join('')}</details>`).join('')
     || `<p class="muted" style="text-align:center;padding:2rem 0">${cards.size ? 'Không tìm thấy thẻ nào.' : 'Chưa có thẻ nào. Vào "Thêm thẻ" để bắt đầu.'}</p>`) + one;
@@ -761,7 +780,7 @@ function openSubject(s) {
     subjects = subs;
     editor.close();
     toast('Đã xóa bộ thẻ');
-    deckView();
+    location.hash = '#/deck';
   };
   editor.showModal();
 }
@@ -949,7 +968,7 @@ function route() {
     startStudy(arg);
   } else if (page === 'setup' && exists) setupView(arg);
   else if (page === 'fill' && exists) fillView(arg);
-  else ({ add, deck: deckView, settings: settingsView }[page] || home)();
+  else ({ add, deck: () => { deck.q = ''; deckView(arg || 'all'); }, settings: settingsView }[page] || home)();
   scrollTo(0, 0);
 }
 
