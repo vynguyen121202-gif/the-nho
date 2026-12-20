@@ -22,15 +22,36 @@ function interleave(a, b) {
     .sort((x, y) => x[0] - y[0]).map(x => x[1]);
 }
 
+// Thứ tự học trong từng bài: các từ nằm trong một cụm đi trước, rồi tới chính cụm đó.
+// Từ thuộc về cụm khi ví dụ của nó chứa cụm ấy (sagga, ví dụ "Sagge kāme ca rūpe").
+export function learnOrder(pool) {
+  const topics = new Map(), out = [], done = new Set();
+  for (const c of pool.slice().sort((a, b) => a.created - b.created)) {
+    const k = c.lang + '|' + c.topic;
+    if (!topics.has(k)) topics.set(k, []);
+    topics.get(k).push({ c, ex: ` ${norm(c.ex || '')} `, front: ` ${norm(c.front)} `, phrase: /^(cum tu|cau)(?!\p{L})/u.test(plain(c.pos)) });
+  }
+  for (const list of topics.values()) {
+    const visit = x => {
+      if (done.has(x)) return;
+      done.add(x);
+      if (x.phrase && x.front.trim()) list.forEach(w => { if (w.ex.includes(x.front)) visit(w); });
+      out.push(x.c);
+    };
+    list.forEach(visit);
+  }
+  return out;
+}
+
 // room: số thẻ mới còn được học. tests: thẻ mới nhớ một lần, xen vào để kiểm tra lại.
 export function planRound(pool, today, room) {
-  const seen = pool.filter(c => c.reps), due = seen.filter(c => c.due <= today).sort((a, b) => a.due - b.due);
+  const order = learnOrder(pool), seen = order.filter(c => c.reps), due = seen.filter(c => c.due <= today).sort((a, b) => a.due - b.due);
   const forgotten = due.filter(c => streak(c) === 0);
   const review = due.filter(c => streak(c) > 0);
   const tests = forgotten.length
     ? seen.filter(c => c.due > today && streak(c) === 1).sort((a, b) => a.mod - b.mod).slice(0, Math.max(3, forgotten.length))
     : [];
-  const fresh = pool.filter(c => !c.reps).sort((a, b) => a.created - b.created).slice(0, Math.max(0, room));
+  const fresh = order.filter(c => !c.reps).slice(0, Math.max(0, room));
   return { list: [...interleave(forgotten, tests), ...review, ...fresh], forgotten, tests, review, fresh };
 }
 

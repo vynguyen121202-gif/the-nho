@@ -1,5 +1,5 @@
 import { dayNumber, schedule } from './fsrs.js';
-import { planRound, cardMode, answerCard, isKnown, typeSide, checkAnswer, specialLetters } from './quiz.js';
+import { planRound, learnOrder, cardMode, answerCard, isKnown, typeSide, checkAnswer, specialLetters } from './quiz.js';
 import { speak, stopSound, playBlob, record } from './sound.js';
 import { parseCards, cardKey, plain, isGerman } from './parse.js';
 import { openDb, allCards, getKv, getAudio, save } from './db.js';
@@ -705,7 +705,7 @@ function deckView(id = deck.lang) {
 
 function drawList() {
   const q = plain(deck.q.trim()), groups = new Map();
-  [...cards.values()].sort((a, b) => a.created - b.created).forEach(c => {
+  learnOrder([...cards.values()]).forEach(c => {
     if (deck.lang !== 'all' && c.lang !== deck.lang) return;
     if (q && !plain(`${c.front} ${c.meaning} ${c.topic} ${subjectOf(c.lang).name}`).includes(q)) return;
     const k = c.lang + '|' + c.topic;
