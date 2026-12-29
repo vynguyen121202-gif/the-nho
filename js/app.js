@@ -441,11 +441,13 @@ document.addEventListener('keydown', e => {
 
 /* ---------- Thêm thẻ ---------- */
 const existingKeys = () => new Set([...cards.values()].map(c => cardKey(subjectOf(c.lang).name, c.front)));
-// Phần thẻ cũ còn trống mà thẻ mới có. Ví dụ và bản dịch luôn đi cùng nhau.
+// Phần thẻ mới khác thẻ cũ: chỗ còn trống được điền. Nạp lại cùng bài thì chỗ đã sửa trong file cũng được cập nhật.
+// Ô để trống trong file không xóa gì của thẻ cũ. Ví dụ và bản dịch luôn đi cùng nhau.
 function missingParts(old, c) {
-  const add = {};
-  if (!old.ex && c.ex) Object.assign(add, { ex: c.ex, exVi: c.exVi });
-  for (const f of ['ipa', 'pos', 'note']) if (!old[f] && c[f]) add[f] = c[f];
+  const add = {}, same = old.topic === c.topic; // nạp lại đúng bài đó thì mới được sửa chỗ đã có
+  const take = f => c[f] && c[f] !== old[f] && (same || !old[f]);
+  if (take('ex')) Object.assign(add, { ex: c.ex, exVi: c.exVi });
+  for (const f of ['meaning', 'ipa', 'pos', 'note']) if (take(f)) add[f] = c[f];
   if (!old.audio && c.src && old.src !== c.src) add.src = c.src;
   return Object.keys(add).length ? add : null;
 }
@@ -554,9 +556,17 @@ function add() {
   };
 }
 
+// Nhãn cho thẻ cũ sẽ được sửa: chỉ điền chỗ trống, hay đổi nội dung đã có.
+function fillTag(old, c) {
+  const add = missingParts(old, c) || {};
+  if (Object.keys(add).some(f => old[f] && f !== 'exVi')) return 'Cập nhật thẻ cũ';
+  return add.ex ? 'Bổ sung ví dụ' : 'Bổ sung thẻ cũ';
+}
+
 function preview() {
   const dup = draft.cards.filter(c => c.dup && !c.fill).length;
   const unsure = draft.cards.filter(c => c.unsure && c.on).length;
+  const fills = draft.cards.filter(c => c.fill && c.on).length;
   const groups = new Map();
   draft.cards.forEach((c, i) => {
     const k = c.subject + '|' + c.topic;
@@ -565,12 +575,13 @@ function preview() {
   });
   const row = i => {
     const c = draft.cards[i];
-    const tag = c.fill ? `<span class="tag new">${c.ex && !cards.get(c.fill).ex ? 'Bổ sung ví dụ' : 'Bổ sung thẻ cũ'}</span>` : c.dup ? '<span class="tag">Đã có</span>' : c.unsure ? '<span class="tag">Cần xem lại</span>' : '';
+    const tag = c.fill ? `<span class="tag new">${fillTag(cards.get(c.fill), c)}</span>` : c.dup ? '<span class="tag">Đã có</span>' : c.unsure ? '<span class="tag">Cần xem lại</span>' : '';
     return `<div class="item ${c.on ? '' : 'off'}"><input type="checkbox" data-i="${i}" ${c.on ? 'checked' : ''} aria-label="Lưu ${esc(c.front)}">
-      <button data-edit="${i}"><b>${esc(c.front)}</b><span>${esc(c.meaning)}</span>${c.fill && c.ex ? `<span class="small">${esc(c.ex)}</span>` : ''}${tag}</button></div>`;
+      <button data-edit="${i}"><b>${esc(c.front)}</b><span>${esc(c.meaning)}</span>${c.fill && missingParts(cards.get(c.fill), c)?.ex ? `<span class="small">${esc(c.ex)}</span>` : ''}${tag}</button></div>`;
   };
   view.innerHTML = `<div class="top"><h1>Xem lại ${draft.cards.length} thẻ</h1></div>
     <p class="muted">Chạm vào thẻ để sửa, bỏ dấu chọn nếu không muốn lưu.${dup ? ` ${dup} thẻ đã có sẵn nên được bỏ qua.` : ''}</p>
+    ${fills ? `<div class="note">${fills} thẻ cũ sẽ được bổ sung hoặc cập nhật (nhãn xanh). Tiến độ học của các thẻ này vẫn giữ nguyên.</div>` : ''}
     ${unsure ? `<div class="note">Claude đọc chưa chắc ${unsure} thẻ. Hãy so lại với ảnh.</div>` : ''}
     ${draft.bad.length ? `<details class="note"><summary>${draft.bad.length} dòng không đọc được</summary>${draft.bad.map(b => `<div class="small">${esc(b)}</div>`).join('')}</details>` : ''}
     ${subjectList()}${[...groups.values()].map((ids, g) => `<section class="panel"><h2>${esc(draft.cards[ids[0]].topic)}</h2>
@@ -617,7 +628,7 @@ function preview() {
     try { await addCards(list); } catch { e.target.disabled = false; return; }
     draft = null;
     const filled = list.filter(c => c.fill).length, fresh = list.length - filled;
-    toast([fresh && `Đã lưu ${fresh} thẻ`, filled && `bổ sung ${filled} thẻ cũ`].filter(Boolean).join(', ').replace(/^b/, 'Đã b'));
+    toast([fresh && `Đã lưu ${fresh} thẻ`, filled && `cập nhật ${filled} thẻ cũ`].filter(Boolean).join(', ').replace(/^c/, 'Đã c'));
     // Thẻ ngoại ngữ còn thiếu ví dụ hoặc âm thanh thì hỏi bổ sung luôn.
     const need = used().find(s => list.some(c => plain(c.subject) === plain(s.name)) && lacking(s).any);
     location.hash = need ? `#/fill/${need.id}` : '#/';
